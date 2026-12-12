@@ -14,13 +14,12 @@ suppressPackageStartupMessages({
 dir.create("results", showWarnings = FALSE)
 set.seed(123)
 
-message("--- 1. Generating / Loading Genomic & Environmental Datasets ---")
+message("--- 1. Generating Genomic & Environmental Datasets ---")
 
-# Simulate 500 SNPs across 50 individuals across 5 populations
 n_ind <- 50
 n_snps <- 500
 
-# Environmental Predictors (NCBI / WorldClim variables: Temp, Precip, Elevation)
+# Environmental Predictors (NCBI / WorldClim variables)
 env_data <- data.frame(
   sample_id = paste0("IND_", 1:n_ind),
   population = factor(rep(paste0("Pop_", 1:5), each = 10)),
@@ -36,19 +35,16 @@ geno_mat <- matrix(sample(c(0, 1, 2), n_ind * n_snps, replace = TRUE, prob = c(0
 colnames(geno_mat) <- paste0("SNP_", 1:n_snps)
 rownames(geno_mat) <- env_data$sample_id
 
-# Drive 15 candidate loci to be strongly associated with Bio1_Temp & Bio12_Precip
+# Drive 15 candidate loci to be strongly associated with Bio1_Temp
 for(i in 1:15) {
   geno_mat[, i] <- pmin(2, pmax(0, round(scale(env_data$Bio1_Temp) + rnorm(n_ind, 0, 0.5) + 1)))
 }
 
-# Convert to adegenet S4 Object (genlight)
+# Convert to adegenet genlight S4 object
 gl_obj <- new("genlight", geno_mat)
 pop(gl_obj) <- env_data$population
-message("Successfully created adegenet genlight object with ", nInd(gl_obj), " individuals and ", nLoc(gl_obj), " SNPs.")
 
-# ------------------------------------------------------------------------------
-# 2. Population Structure via PCA (adegenet)
-# ------------------------------------------------------------------------------
+message("--- 2. Population Structure via PCA (adegenet) ---")
 pca_gl <- glPca(gl_obj, nf = 3)
 pca_df <- as.data.frame(pca_gl$scores)
 pca_df$population <- env_data$population
@@ -62,40 +58,25 @@ p_pca <- ggplot(pca_df, aes(x = PC1, y = PC2, color = population)) +
 
 ggsave("results/adegenet_population_pca.png", plot = p_pca, width = 7, height = 5.5, dpi = 300)
 
-# ------------------------------------------------------------------------------
-# 3. Redundancy Analysis (RDA) for Genotype-Environment Association
-# ------------------------------------------------------------------------------
-message("--- Running Redundancy Analysis (RDA) via vegan ---")
+message("--- 3. Redundancy Analysis (RDA) via vegan ---")
+env_scaled <- as.data.frame(scale(env_data[, c("Bio1_Temp", "Bio12_Precip", "Elevation")]))
 
-# Scale environmental predictors
-env_scaled <- scale(env_data[, c("Bio1_Temp", "Bio12_Precip", "Elevation")])
-
-# Fit RDA model: Genotypes ~ Environment
-rda_model <- rda(geno_mat ~ Bio1_Temp + Bio12_Precip + Elevation, data = as.data.frame(env_scaled))
-rda_summary <- summary(rda_model)
+rda_model <- rda(geno_mat ~ Bio1_Temp + Bio12_Precip + Elevation, data = env_scaled)
 r2_adj <- RsquareAdj(rda_model)$adj.r.squared
 
-message("RDA Model Adjusted R-squared: ", round(r2_adj, 4))
-
-# ------------------------------------------------------------------------------
-# 4. Outlier Loci Detection (Candidate Adaptive SNPs)
-# ------------------------------------------------------------------------------
+message("--- 4. Outlier Loci Detection ---")
 snp_loadings <- scores(rda_model, display = "species", choices = c(1, 2))
 snp_df <- as.data.frame(snp_loadings) %>%
   rownames_to_column(var = "snp_id") %>%
   mutate(
-    z_score_RDA1 = scale(RDA1),
+    z_score_RDA1 = as.numeric(scale(RDA1)),
     outlier = if_else(abs(z_score_RDA1) > 3.0, "Candidate Adaptive SNP", "Neutral SNP")
   )
 
 candidate_snps <- snp_df %>% filter(outlier == "Candidate Adaptive SNP")
 write.csv(candidate_snps, "results/candidate_adaptive_snps.csv", row.names = FALSE)
 
-# ------------------------------------------------------------------------------
-# 5. Visualisations with ggplot2
-# ------------------------------------------------------------------------------
-
-# A. RDA Triplot (Loci, Individuals & Environmental Vectors)
+message("--- 5. Generating RDA Triplot & Manhattan Loadings ---")
 env_arrows <- as.data.frame(scores(rda_model, display = "bp", choices = c(1, 2))) * 3
 env_arrows$var <- rownames(env_arrows)
 
@@ -114,7 +95,6 @@ p_rda <- ggplot() +
 
 ggsave("results/rda_gea_triplot.png", plot = p_rda, width = 8.5, height = 6.5, dpi = 300)
 
-# B. Locus Loadings Manhattan-style Plot
 p_manhattan <- ggplot(snp_df, aes(x = 1:nrow(snp_df), y = abs(z_score_RDA1), color = outlier)) +
   geom_point(alpha = 0.7, size = 2) +
   geom_hline(yintercept = 3.0, linetype = "dashed", color = "red") +
